@@ -1,0 +1,30 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(CALF_LOG @CALF_LOG@)
+if(NOT DEFINED CALF_PROTOBUF)
+    set(CALF_PROTOBUF @_CALF_INSTALL_PROTOBUF@)
+endif()
+set(CALF_DEFAULT_COMPONENT_NAME "@CALF_DEFAULT_COMPONENT_NAME@")
+set(CALF_DEFAULT_LOG_DIR_NAME "@CALF_DEFAULT_LOG_DIR_NAME@")
+
+if(@_CALF_INSTALL_PROTOBUF@)
+    find_dependency(Protobuf)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CALFTargets.cmake")
+
+if(NOT TARGET calf::stl)
+    add_library(calf::stl INTERFACE IMPORTED)
+    set_target_properties(calf::stl PROPERTIES INTERFACE_LINK_LIBRARIES calf::headers)
+endif()
+
+if(NOT TARGET calf::syscall)
+    add_library(calf::syscall INTERFACE IMPORTED)
+    set_target_properties(calf::syscall PROPERTIES INTERFACE_LINK_LIBRARIES calf::headers)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CALFHelpers.cmake")
+
+check_required_components(CALF)
