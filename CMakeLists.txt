@@ -1,9 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
-project(CALF VERSION 0.3.1 LANGUAGES CXX)
+project(CALF VERSION 0.3.2 LANGUAGES CXX)
 
 # -------------------------------------------------------------------------
 #  Options & Defaults
 # -------------------------------------------------------------------------
+set(_CALF_IS_TOP_LEVEL OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_CALF_IS_TOP_LEVEL ON)
+endif()
+
 option(CALF_LOG "Enable CALF logging globally by default" ON)
 option(CALF_TESTS "Enable CALF unit tests" OFF)
 option(CALF_PYTHON_TESTS "Enable CALF Python binding tests" ${CALF_TESTS})
@@ -12,17 +17,27 @@ option(CALF_PROTOBUF "Build the Google Protobuf C++ logging component. Fallback 
 option(CALF_PROTOBUF_FETCH "Fetch Protobuf when an installation is unavailable" ON)
 option(CALF_PROTOBUF_FORCE_FETCH "Fetch Protobuf even when it is installed" OFF)
 option(CALF_PROTOBUF_REGENERATE "Add the calf_regenerate_protobuf target" OFF)
+option(CALF_INSTALL "Install CALF headers, libraries, and CMake package files" ${_CALF_IS_TOP_LEVEL})
+
+include(GNUInstallDirs)
 
 set(CALF_DEFAULT_COMPONENT_NAME "calf" CACHE STRING "Fallback component name")
 set(CALF_DEFAULT_LOG_DIR_NAME "./calf_logs" CACHE STRING "Fallback default log dir name")
 
 add_library(calf_headers INTERFACE)
+add_library(calf::headers ALIAS calf_headers)
 add_library(calf::stl ALIAS calf_headers)
 add_library(calf::syscall ALIAS calf_headers)
-target_include_directories(calf_headers INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(calf_headers INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+)
 if(CALF_LOG)
     target_compile_definitions(calf_headers INTERFACE CALF_LOG)
 endif()
+
+set_target_properties(calf_headers PROPERTIES CALF_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+set(_CALF_PROTOBUF_EXTERNAL FALSE)
 
 # ---------------------------------------------------------------------------
 #  Protobuf component
@@ -93,6 +108,7 @@ if(CALF_PROTOBUF)
         unset(_CALF_SAVED_BUILD_TESTING)
         unset(_CALF_BUILD_TESTING_WAS_DEFINED)
     else()
+        set(_CALF_PROTOBUF_EXTERNAL TRUE)
         message(STATUS "CALF using installed Protobuf ${Protobuf_VERSION}: ${Protobuf_LIBRARIES}")
     endif()
 
@@ -123,7 +139,11 @@ if(CALF_PROTOBUF)
         target_compile_options(calf_protobuf_schema PRIVATE -Wno-error)
     endif()
     target_include_directories(calf_protobuf_schema
-            PUBLIC "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+            PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>"
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+    )
     target_link_libraries(calf_protobuf_schema PUBLIC protobuf::libprotobuf)
     target_compile_definitions(calf_protobuf INTERFACE CALF_LOG_FORMAT_PROTOBUF)
     target_link_libraries(calf_protobuf INTERFACE calf_headers calf_protobuf_schema)
@@ -150,68 +170,71 @@ endif()
 # ---------------------------------------------------------------------------
 #  Helper functions (Now modifying targets directly)
 # ---------------------------------------------------------------------------
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CALFHelpers.cmake")
 
-function(calf_set_component target)
-    if (${ARGC} LESS 1 OR ${ARGC} GREATER 2)
-        message(FATAL_ERROR "calf_set_component invoked with incorrect number of arguments")
-    endif ()
+# ---------------------------------------------------------------------------
+#  Installation
+# ---------------------------------------------------------------------------
+if(CALF_INSTALL)
+    include(CMakePackageConfigHelpers)
 
-    set(val "${CALF_DEFAULT_COMPONENT_NAME}")
-    if(${ARGC} EQUAL 2)
-        set(val "${ARGV1}")
-    endif()
+    set_target_properties(calf_headers PROPERTIES EXPORT_NAME headers)
+    install(TARGETS calf_headers EXPORT CALFTargets)
 
-    # Apply directly to the target scope
-    target_compile_definitions(${target} PRIVATE _CALF_COMPONENT_NAME="${val}")
-endfunction()
+    install(
+            DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/calf"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+            FILES_MATCHING
+            PATTERN "*.h"
+            PATTERN "*.proto"
+    )
 
-function(calf_set_default_log_dir target)
-    if (${ARGC} LESS 1 OR ${ARGC} GREATER 2)
-        message(FATAL_ERROR "calf_set_default_log_dir invoked with incorrect number of arguments")
-    endif ()
-
-    set(val "${CALF_DEFAULT_LOG_DIR_NAME}")
-    if(${ARGC} EQUAL 2)
-        set(val "${ARGV1}")
-    endif()
-
-    # Apply directly to the target scope
-    target_compile_definitions(${target} PRIVATE _CALF_DEFAULT_LOG_DIR_NAME="${val}")
-endfunction()
-
-function(calf_enable_log target ENABLE)
-    if (${ARGC} GREATER 3)
-        message(FATAL_ERROR "calf_enable_log accepts target, ENABLE, and optional JSON or PROTOBUF format")
-    endif()
-
-    if (ENABLE)
-        target_compile_definitions(${target} PRIVATE CALF_LOG)
-        if(${ARGC} EQUAL 3)
-            string(TOUPPER "${ARGV2}" format)
-        elseif(CALF_PROTOBUF)
-            set(format "PROTOBUF")
+    set(_CALF_INSTALL_PROTOBUF OFF)
+    if(CALF_PROTOBUF)
+        if(_CALF_PROTOBUF_EXTERNAL)
+            set(_CALF_INSTALL_PROTOBUF ON)
+            set_target_properties(calf_protobuf PROPERTIES EXPORT_NAME protobuf)
+            install(
+                    TARGETS calf_protobuf calf_protobuf_schema
+                    EXPORT CALFTargets
+                    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            )
+            install(
+                    FILES "${_CALF_PROTOBUF_GENERATED_DIR}/calf_trace.pb.h"
+                    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/calf/protobuf"
+            )
         else()
-            set(format "JSON")
+            message(WARNING "CALF_INSTALL=ON with fetched Protobuf: skipping installation of calf::protobuf targets; install Protobuf or set CALF_PROTOBUF=OFF for an installable Protobuf package.")
         endif()
+    endif()
 
-        if(format STREQUAL "PROTOBUF")
-            if(NOT TARGET calf::protobuf)
-                message(FATAL_ERROR "calf_enable_log(${target}) requested PROTOBUF but CALF_PROTOBUF is OFF")
-            endif()
-            target_link_libraries(${target} PRIVATE calf::protobuf)
-        elseif(format STREQUAL "JSON")
-            target_link_libraries(${target} PRIVATE calf_headers)
-        else()
-            message(FATAL_ERROR "calf_enable_log format must be JSON or PROTOBUF, got: ${ARGV2}")
-        endif()
-    endif ()
-    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
-    message(STATUS "calf_enable_log(${target}) -> ${format} include dir: ${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
-endfunction()
+    set(_CALF_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/CALF")
+    install(
+            EXPORT CALFTargets
+            FILE CALFTargets.cmake
+            NAMESPACE calf::
+            DESTINATION "${_CALF_CMAKE_INSTALL_DIR}"
+    )
 
-function(calf_enable_warnings_as_errors target)
-    target_compile_options(${target} PRIVATE -Werror)
-endfunction()
+    configure_package_config_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CALFConfig.cmake.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/CALFConfig.cmake"
+            INSTALL_DESTINATION "${_CALF_CMAKE_INSTALL_DIR}"
+    )
+    write_basic_package_version_file(
+            "${CMAKE_CURRENT_BINARY_DIR}/CALFConfigVersion.cmake"
+            VERSION "${PROJECT_VERSION}"
+            COMPATIBILITY SameMajorVersion
+    )
+    install(
+            FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/CALFConfig.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/CALFConfigVersion.cmake"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CALFHelpers.cmake"
+            DESTINATION "${_CALF_CMAKE_INSTALL_DIR}"
+    )
+endif()
 
 
 # ---------------------------------------------------------------------------
